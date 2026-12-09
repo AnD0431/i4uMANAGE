@@ -171,3 +171,60 @@ Selepas deploy backend dan keenam-enam halaman dengan aset `conversation2`, refr
 5. Dalam chat baharu: `yang tu camne?` — minta penjelasan, jangan reka rujukan/topik.
 
 Jawapan sebenar model produksi masih perlu dinilai menggunakan contoh pengguna selepas deploy. Tiada perubahan Code.gs, token, kunci API atau proses indeks diperlukan untuk pembaikan bahasa ini.
+
+## Kawalan versi dokumen — 9 Disember 2026
+
+Ciri ini mempunyai dua tempat simpanan yang berbeza:
+
+- **Dokumen rujukan:** sejarah kandungan/metadata indeks RAG bagi AKD, punca kuasa, slaid dan kertas kerja. Panel **Sarah → Versi Dokumen** membaca metadata indeks dan menyemak katalog AKD langsung. Ia tidak mengubah atau memulihkan fail Google Drive.
+- **Kertas kerja Generator 2.0:** sejarah draf aktif pada **pelayar dan peranti ini sahaja**, maksimum 40 versi. Ia bukan akaun pengguna atau sejarah bersama seluruh organisasi. Gunakan sandaran JSON untuk memindahkan atau menyimpan sejarah di luar pelayar.
+
+### Menggunakan sejarah kertas kerja
+
+1. Buka **Kertas Kerja 2.0**. Draf lama yang sah dipindahkan ke sejarah versi apabila panel dibuka.
+2. Tekan **Simpan versi** selepas menyunting. Sistem turut menyimpan sebelum/selepas penjanaan dan sebelum eksport. Simpanan tanpa perubahan tidak menambah nombor versi.
+3. Tekan **Sejarah versi**, pilih versi, kemudian **Bandingkan dengan draf semasa**. Perbandingan menunjukkan nilai sebelum/selepas untuk maklumat program, bajet dan huraian.
+4. **Pulihkan versi dipilih** menyimpan suntingan semasa dahulu, kemudian mencipta versi baharu daripada versi yang dipilih. Sejarah tidak ditulis semula. Contohnya memulihkan v1 selepas v2 boleh menghasilkan v3 untuk suntingan belum disimpan dan v4 untuk pemulihan.
+5. **Muat turun sandaran** menghasilkan JSON yang mengandungi sejarah serta draf semasa. **Import sandaran** mengesahkan format sebelum meminta penggantian sejarah pelayar. Semak bahawa sandaran lama sudah disimpan jika perlu.
+6. Word mempunyai akhiran `-vN.docx`; tajuk tetingkap Cetak/PDF menyertakan versi. Nombor ini ialah versi draf, bukan nombor kelulusan dokumen.
+
+Jika ruang simpanan penuh, simpanan disekat atau data berubah dalam tab lain, sistem tidak menganggap penulisan berjaya. Draf dalam tetingkap kekal. Had 40 versi tidak memadam versi tertua secara senyap; eksport sandaran sebelum memulakan sejarah baharu melalui **Padam simpanan peranti**. Perubahan yang belum disimpan masih boleh hilang apabila tab ditutup; gunakan **Simpan versi** atau sandaran terlebih dahulu.
+
+### Mengaktifkan sejarah rujukan selepas deploy
+
+Tiada perubahan token, environment variable atau `Code.gs` diperlukan. Schema indeks masih `version: 1`; medan tambahan `versionKey` dan `versions` diterima oleh adapter sedia ada. **Sejarah tidak boleh dibina semula untuk versi yang tidak pernah direkodkan.**
+
+1. Deploy fail backend, frontend dan enam halaman yang berubah. Aset chat menggunakan versi `versions1`.
+2. Kemas kini kedua-dua fail pengindeks: `scripts/build-sarah-rag.py` **dan** `scripts/sarah_versions.py`.
+3. Kekalkan `index.json` terdahulu pada laluan `--output` yang sama. Jangan padamnya sebelum binaan. Jika fail itu hanya berada di Drive, muat turun salinan peribadi yang sedang digunakan ke laluan output sebelum menjalankan pengindeks.
+4. Jalankan arahan binaan biasa dari folder website, contohnya:
+
+```sh
+"$HOME/Documents/i4umanage-rag-tools/bin/python" scripts/build-sarah-rag.py \
+  --manifest "$HOME/Documents/i4umanage-rag-private/manifest.json" \
+  --output "$HOME/Documents/i4umanage-rag-private/index.json" \
+  --sync-catalog
+```
+
+`--sync-catalog` memerlukan pemboleh ubah katalog yang telah dikonfigurasi. Punca kuasa kekal melalui manifest. Jangan gunakan laluan contoh jika indeks sebenar disimpan di tempat lain.
+
+5. Selepas binaan berjaya, kemas kini fail JSON Drive yang dirujuk oleh `SARAH_RAG_FILE_ID` dengan indeks baharu. Jika mencipta fail Drive lain, ID dalam Script Properties perlu dikemas kini kepada fail itu. Simpan fail dan folder arkib secara peribadi.
+6. Tunggu cache indeks luput (sehingga lima minit), buka **Versi Dokumen** dan cari tajuk. Versi sumber dalam jawapan RAG turut mempunyai butang **Semak sejarah**. Dokumen lama tanpa metadata versi masih boleh digunakan, tetapi UI menyatakan sejarah belum direkodkan.
+
+Pengindeks memulakan v1 bagi sumber yang baru diperhatikan, mengekalkan nombor jika isi serta metadata berkaitan tidak berubah, dan menambah nombor apabila cap jari kandungan, tajuk, status, jenis atau URL berubah. `recordedAt` ialah waktu direkodkan oleh indeks; ia bukan tarikh penerbitan/kuat kuasa. Kiraan perubahan membandingkan teks setiap halaman/slaid/bahagian, bukan penilaian kesan dasar atau perubahan imej.
+
+Sebelum menggantikan output, salinan penuh snapshot terdahulu disimpan di folder `index-history/` bersebelahan `index.json`, dengan nama SHA-256. Arkib mengandungi **teks hasil ekstrak dan metadata**, bukan salinan binari PDF/DOCX asal; sandarkan fail asal melalui pengurusan Drive yang berkenaan. UI memaparkan maksimum 40 rekod metadata terakhir; arkib penuh tidak dipadam secara automatik. Rekod dokumen yang dikeluarkan disimpan sebagai metadata `retiredDocuments`, dan tidak dimasukkan dalam carian kandungan.
+
+Binaan menggunakan folder lock `index.json.lock` untuk mengelakkan dua proses pengindeks menulis serentak. Lock dilepaskan selepas tamat atau kegagalan biasa. Jika proses dimatikan paksa, semak bahawa tiada proses masih berjalan sebelum membuang folder lock yang tertinggal. Kegagalan ekstrak, sejarah tidak sah atau saiz indeks melebihi had akan mengekalkan indeks semasa.
+
+### Identiti dokumen dan skop sejarah
+
+Secara lalai, identiti ialah ID dokumen (`akd:DriveID`, dan sebagainya). Fail baharu dengan nama hampir sama **tidak** dianggap pengganti secara automatik. Untuk mengekalkan sejarah apabila ID/URL berubah, berikan `versionKey` yang sama dalam manifest bagi dokumen pengganti; hanya satu dokumen semasa boleh mempunyai key itu. Jika `--sync-catalog` masih menyenaraikan kedua-dua fail, keluarkan versi lama daripada katalog semasa atau gunakan manifest yang diselenggara tanpa sync automatik. Jangan gabungkan dua dokumen berbeza semata-mata kerana tajuk serupa.
+
+RAG mencari kandungan versi semasa dalam indeks sahaja dan mengabaikan status `archived`/`replaced`. API sejarah menghantar metadata, bukan keseluruhan petikan dokumen. Sejarah metadata tidak membolehkan Sarah mereka kandungan versi lama; perbandingan isi arkib rujukan dilakukan pentadbir daripada snapshot persendirian. Pemulihan melalui UI hanya tersedia untuk draf Generator 2.0.
+
+AKD langsung masih boleh lebih baharu daripada snapshot RAG. Jika `updatedAt` tidak sepadan, panel menunjukkan **fail Drive belum dipadankan dengan indeks**, tanpa melabelkannya menggunakan cap jari/nombor versi lama. Rekod lama masih ditunjukkan sebagai sejarah indeks. Binaan indeks perlu dijalankan semula untuk merekod perubahan; perubahan yang berlaku beberapa kali antara dua binaan tidak boleh dipulihkan sebagai versi perantaraan. Ciri ini tidak memasang jadual sync baharu atau penjejakan semua semakan Drive.
+
+### Pengesahan pembangunan
+
+Ujian Node merangkumi sejarah tidak boleh berubah secara tidak sengaja, pemulihan tanpa kehilangan suntingan, perbandingan bajet, data rosak, had versi, konflik tab/kuota simpanan, metadata sumber RAG, AKD berubah dan API sejarah. Ujian Python membina dua versi fail TXT sebenar, menyemak arkib, binaan tanpa perubahan, ID pengganti, dokumen dikeluarkan/dimasukkan semula, sejarah rosak dan lock proses. Ujian browser menggunakan data simulasi: panel rujukan, perbandingan v1/v2, pemulihan menjadi v4, sandaran JSON dan simpanan selepas refresh pada desktop serta telefon. Tiada dokumen produksi diubah dalam ujian ini.

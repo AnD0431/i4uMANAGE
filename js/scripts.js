@@ -219,6 +219,7 @@ function appendSarahRagSources(element, rag) {
         link.textContent = `[${source.citation}] ${source.title}${location}`;
         link.style.display = 'block';
         box.appendChild(link);
+        globalThis.SarahDocumentVersions?.appendSource(box, source);
     }
     const note = document.createElement('p');
     note.textContent = 'Rujukan petikan dokumen. Status kuat kuasa semasa perlu disemak dengan sumber rasmi.';
@@ -1489,6 +1490,7 @@ function addSarahCopyButton(
    Tambah/ubah entri di sini untuk tambah quick reply baru.
    ========================================================= */
 const QUICK_REPLIES = [
+    {label: "Versi Dokumen", icon: "history", action: "document-versions"},
     { label: "Analisis Dokumen", icon: "find_in_page", action: "document-analyzer", message: "Saya mahu analisis dokumen." },
 
     {
@@ -1604,6 +1606,7 @@ const showQuickReplies = () => {
                 globalThis.SarahUniversalSearch.open();
                 return;
             }
+            if (item.action === "document-versions" && globalThis.SarahDocumentVersions) { globalThis.SarahDocumentVersions.open(); return; }
             if (item.action === "document-analyzer" && globalThis.SarahDocumentAnalyzer) {
                 globalThis.SarahDocumentAnalyzer.open();
                 return;
@@ -3490,6 +3493,7 @@ function linkSarahAkdReferences(
             item.replaceChildren(
                 link
             );
+            globalThis.SarahDocumentVersions?.appendSource(item, {documentId: `akd:${matchedDocument.id}`});
 
         }
     );

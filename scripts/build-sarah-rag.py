@@ -14,6 +14,7 @@ import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from sarah_versions import add_versions, archive_previous, retired_documents, index_lock
 
 TYPES = {'akd', 'punca-kuasa', 'slide-kursus', 'kertas-kerja'}
 CATEGORIES = ['pembangunan', 'teknologi-maklumat', 'latihan', 'psikologi-kaunseling',
@@ -165,7 +166,7 @@ def make_document(doc, base, allow_network=False):
         raise ValueError('Tiada teks yang boleh diindeks atau terlalu banyak petikan; semak OCR')
     return {key: doc.get(key, '') for key in ['id', 'type', 'title', 'url', 'updatedAt']} | {
         'audience': 'public', 'status': doc.get('status', 'reference'),
-        'revision': hashlib.sha256(data).hexdigest(), 'chunks': chunks}
+        'revision': hashlib.sha256(data).hexdigest(), 'chunks': chunks, 'versionKey': doc.get('versionKey') or doc['id']}
 
 def atomic_json(path, data):
     path = path.resolve()
@@ -190,6 +191,20 @@ def main():
     parser.add_argument('--fetch', action='store_true', help='Allow HTTPS downloads from manifest')
     parser.add_argument('--sync-catalog', action='store_true', help='Add ALL current AKD/slide/kertas-kerja catalog entries')
     args = parser.parse_args()
+    output = args.output.resolve()
+    if output == ROOT or ROOT in output.parents:
+        raise ValueError('Simpan indeks di luar folder website')
+    with index_lock(output):
+        return build(args)
+
+
+def build(args):
+    if args.output.exists() and args.output.stat().st_size > MAX_INDEX:
+        raise ValueError('Indeks terdahulu melebihi had 8 MB')
+    previous_bytes = args.output.read_bytes() if args.output.exists() else None
+    previous = json.loads(previous_bytes) if previous_bytes is not None else {}
+    if previous and (previous.get('version') != 1 or not isinstance(previous.get('documents'), list) or not previous.get('generatedAt')):
+        raise ValueError('Indeks terdahulu tidak sah; pulihkan sandaran sebelum membina versi baharu')
     manifest = json.loads(args.manifest.read_text(encoding='utf-8'))
     documents = manifest['documents']
     if args.sync_catalog:
@@ -217,7 +232,16 @@ def main():
         raise ValueError('Manifest kosong; indeks tidak ditulis')
     if len(results) > 5000 or sum(len(doc['chunks']) for doc in results) > 15000:
         raise ValueError('Had indeks dicapai: maksimum 5000 dokumen / 15000 petikan')
-    snapshot = {'version': 1, 'generatedAt': datetime.now(timezone.utc).isoformat(), 'documents': results}
+    recorded_at = datetime.now(timezone.utc).isoformat()
+    results = add_versions(results, previous, recorded_at)
+    snapshot = {'version': 1, 'generatedAt': recorded_at, 'documents': results, 'retiredDocuments': retired_documents(results, previous)}
+    # Validate final size before archiving; failed builds never replace the live index.
+    if len(json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')).encode()) > MAX_INDEX:
+        raise ValueError('Indeks dan sejarah metadata melebihi 8 MB')
+    current_bytes = args.output.read_bytes() if args.output.exists() else None
+    if current_bytes != previous_bytes:
+        raise ValueError('Indeks berubah semasa binaan; jalankan semula supaya sejarah tidak ditimpa')
+    archive_previous(args.output, previous_bytes, atomic_json)
     atomic_json(args.output, snapshot)
     return 0
 

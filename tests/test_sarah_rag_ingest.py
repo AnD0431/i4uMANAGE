@@ -9,6 +9,7 @@ import unittest
 import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'build-sarah-rag.py'
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location('rag_builder', SCRIPT)
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
