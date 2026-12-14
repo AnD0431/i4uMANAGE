@@ -18,17 +18,43 @@
     }
     function coverage(data) {
         const notes = [];
-        if (data.sources.catalog !== 'ready') notes.push(data.sources.catalog === 'disabled' ? 'Katalog dokumen belum dikonfigurasi.' : 'Sebahagian katalog dokumen tidak dapat dicapai.');
+        if (data.sources.catalog !== 'ready') notes.push(data.sources.catalog === 'disabled' ? 'Katalog dokumen belum dikonfigurasi.' :
+            data.sources.catalog === 'partial' ? 'Sebahagian katalog dokumen tidak dapat dicapai.' : 'Katalog dokumen tidak dapat dicapai.');
         if (!['ready', 'not-needed'].includes(data.sources.rag)) notes.push(data.sources.rag === 'disabled' ? 'Carian isi dokumen RAG belum dikonfigurasi.' : 'Indeks kandungan RAG tidak dapat dicapai.');
         if (data.filters.type === 'akd' && data.sources.rag === 'not-needed') notes.push('Senarai tajuk dan metadata daripada katalog Drive AKD; kandungan fail belum dibaca.');
-        else notes.push('Portal rasmi ialah pautan dalam direktori, bukan carian web langsung.');
+        else if (!data.filters.libraryOnly) notes.push('Portal rasmi ialah pautan dalam direktori, bukan carian web langsung.');
         return notes.join(' ');
+    }
+    function collectionLinks(target, filters) {
+        if (!filters.libraryOnly) return;
+        const row = el('p', 'Semak koleksi i4uManage ');
+        for (const [type, page] of [['slide-kursus', 'slaid.html'], ['kertas-kerja', 'kerja.html']]) {
+            if (filters.type !== 'all' && filters.type !== type) continue;
+            const link = el('a', core.types[type]);
+            link.href = filters.category ? 'document.html?type=' + type + '&category=' + encodeURIComponent(filters.category) : page;
+            link.target = '_blank';link.rel = 'noopener noreferrer';
+            row.append(' · ', link);
+        }
+        target.appendChild(row);
+    }
+    function libraryUnavailable(data) {
+        return data.filters.libraryOnly && !['ready', 'partial'].includes(data.sources.catalog) && data.sources.rag !== 'ready';
     }
     function renderInto(target, data) {
         target.replaceChildren();
+        if (libraryUnavailable(data)) {
+            target.appendChild(el('p', 'Carian belum dapat diselesaikan. Cuba semula sebentar lagi.', 'universal-empty'));
+            collectionLinks(target, data.filters);
+            return;
+        }
         target.appendChild(el('p', `${data.total} hasil untuk “${data.query || core.types[data.filters.type] || 'penapis dipilih'}”`, 'universal-count'));
-        target.appendChild(el('p', coverage(data), 'universal-coverage'));
-        if (!data.results.length) {target.appendChild(el('p', 'Tiada padanan dalam sumber yang berjaya dicari. Cuba kata kunci lebih ringkas, ejaan lain atau buang penapis.', 'universal-empty'));return;}
+        const note = coverage(data);
+        if (note) target.appendChild(el('p', note, 'universal-coverage'));
+        if (!data.results.length || data.sources.catalog !== 'ready') collectionLinks(target, data.filters);
+        if (!data.results.length) {
+            target.appendChild(el('p', 'Tiada padanan dalam sumber yang berjaya dicari. Cuba kata kunci lebih ringkas, ejaan lain atau buang penapis.', 'universal-empty'));
+            return;
+        }
         const grid = el('div', undefined, 'universal-results-grid');
         for (const item of data.results) {
             const url = core.safeUrl(item.url);if (!url) continue;
@@ -75,6 +101,19 @@
         previous.addEventListener('click', () => run(page - 1, lastInput));next.addEventListener('click', () => run(page + 1, lastInput));footer.append(previous, next);
         dialog.append(header, form, status, results, footer);document.body.appendChild(dialog);
         form.addEventListener('submit', e => {e.preventDefault();run(0);});
+        // Do not carry a type or year inferred from the last sentence into a new search.
+        queryInput.addEventListener('input', () => {
+            if (active) {
+                active.abort();active = null;submit.disabled = false;
+                results.removeAttribute('aria-busy');status.textContent = '';
+            }
+            if (!lastInput || lastInput.q === queryInput.value) return;
+            typeInput.value = lastInput.type || 'all';
+            yearInput.value = lastInput.year || '';
+            categoryInput.value = lastInput.category || '';
+            lastInput = null;
+            previous.disabled = next.disabled = true;
+        });
         for (const control of [typeInput, categoryInput, yearInput]) control.addEventListener('change', () => {if (lastInput) run(0);});
         dialog.addEventListener('close', () => {active?.abort();active = null;submit.disabled = false;results.removeAttribute('aria-busy');if (opener?.isConnected) opener.focus({preventScroll: true});});
     }
@@ -82,17 +121,19 @@
         const input = {...(saved || {q: queryInput.value, type: typeInput.value, category: categoryInput.value, year: yearInput.value}), page: targetPage};
         active?.abort();active = null;submit.disabled = false;results.removeAttribute('aria-busy');
         previous.disabled = next.disabled = true;
-        try {core.parse(input);} catch (error) {status.textContent = error.message;results.replaceChildren();lastInput = null;return;}
+        let parsed;
+        try {parsed = core.parse(input);} catch (error) {status.textContent = error.message;results.replaceChildren();lastInput = null;return;}
         const controller = new AbortController();active = controller;
         status.textContent = 'Sarah sedang mencari merentas sumber…';results.setAttribute('aria-busy', 'true');submit.disabled = true;previous.disabled = next.disabled = true;
         results.replaceChildren();
         try {
             const data = await search(input, controller.signal);if (active !== controller || !dialog.open) return;
-            page = targetPage;lastInput = input;typeInput.value = data.filters.type;yearInput.value = data.filters.year;
+            page = targetPage;lastInput = input;typeInput.value = data.filters.type;yearInput.value = data.filters.year;categoryInput.value = data.filters.category;
             renderInto(results, data);results.scrollTop = 0;
+            if (libraryUnavailable(data)) {status.textContent = coverage(data);return;}
             status.textContent = `${data.total} hasil · Halaman ${page + 1}${data.results.some(r => r.approximate) ? ' · Termasuk padanan ejaan hampir' : ''}`;
             previous.disabled = page === 0;next.disabled = !data.hasMore;
-        } catch (error) {if (active === controller && dialog.open) {status.textContent = error.message || 'Carian gagal. Sila cuba semula.';results.replaceChildren();}}
+        } catch (error) {if (active === controller && dialog.open) {status.textContent = error.message || 'Carian gagal. Sila cuba semula.';results.replaceChildren();collectionLinks(results, parsed);}}
         finally {if (active === controller) {active = null;submit.disabled = false;results.removeAttribute('aria-busy');}}
     }
     function open(query = '') {
@@ -100,5 +141,5 @@
         queryInput.focus();
         if (query) {queryInput.value = query;typeInput.value = 'all';categoryInput.value = yearInput.value = '';run(0);}
     }
-    root.SarahUniversalSearch = Object.freeze({open, search, renderInto});
+    root.SarahUniversalSearch = Object.freeze({open, search, renderInto, collectionLinks});
 })(globalThis);

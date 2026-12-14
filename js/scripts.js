@@ -415,6 +415,7 @@ const initialInputHeight = messageInput.scrollHeight;
 
 // Detect sama ada pengguna memang nak cari dokumen i4uManage
 function isDocumentSearchIntent(message) {
+    if (globalThis.SarahUniversalCore) return globalThis.SarahUniversalCore.isIntent(message);
 
     const text = normalizeSarahQuery(message);
 
@@ -1065,8 +1066,9 @@ async function searchDocumentsForSarah(
         );
 
     const reading = trackSarahReading();
+    let filters;
     try {
-
+        filters = globalThis.SarahUniversalCore.parse({q: userMessage});
         const data = await globalThis.SarahUniversalSearch.search({q: userMessage});
         globalThis.SarahUniversalSearch.renderInto(messageElement, data);
         const refine = document.createElement("button");
@@ -1103,11 +1105,13 @@ async function searchDocumentsForSarah(
         const historySummary =
             results.length > 0
                 ?
-                `Carian dokumen "${data.query}" menemui ${results.length} dokumen: ${results
+                `Carian dokumen "${data.query}" menemui ${data.total} hasil. Paparan semasa merangkumi ${results
                     .map(item => item.title)
                     .join(", ")}.`
                 :
-                `Carian dokumen "${data.query}" tidak menemui hasil.`;
+                data.sources.catalog === "ready"
+                    ? `Carian dokumen "${data.query}" tidak menemui padanan dalam sumber yang disemak.`
+                    : `Carian dokumen "${data.query}" tidak lengkap kerana katalog tidak dapat disemak sepenuhnya.`;
 
 
         chatHistory.push({
@@ -1128,8 +1132,10 @@ async function searchDocumentsForSarah(
         messageElement.textContent =
             error.message || "Carian belum dapat diselesaikan. Sila cuba semula.";
 
-        messageElement.style.color =
-            "#ff0000";
+        if (filters?.libraryOnly) {
+            messageElement.textContent = "Sarah belum dapat menghubungi carian dokumen. Cuba semula atau buka koleksi di bawah.";
+            globalThis.SarahUniversalSearch.collectionLinks(messageElement, filters);
+        }
 
 
     } finally {

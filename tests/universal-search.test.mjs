@@ -110,3 +110,124 @@ test('real RAG search supports title-only discovery, body excerpts, type filters
         assert.equal((await search({q:'rekod aset',type:'slide-kursus'})).results.length,0);
     } finally {globalThis.fetch=oldFetch;if(oldUrl===undefined)delete process.env.SARAH_RAG_INDEX_URL;else process.env.SARAH_RAG_INDEX_URL=oldUrl;if(oldToken===undefined)delete process.env.SARAH_RAG_TOKEN;else process.env.SARAH_RAG_TOKEN=oldToken;}
 });
+
+test('Sarah recognises conversational library requests without using request words as search terms', () => {
+    for (const [q, type, terms, year = ''] of [
+        ['cari slide kursus dalam i4uManage', 'slide-kursus', []],
+        ['boleh tak cari slide untuk kursus Excel?', 'slide-kursus', ['excel']],
+        ['tunjuk slaid kursus analisis data', 'slide-kursus', ['analisis', 'data']],
+        ['sy nk tgk kertas kerja Excel', 'kertas-kerja', ['excel']],
+        ['Sarah, blh bg link kertas keje kat i4umanage x?', 'kertas-kerja', []],
+        ['ada contoh kertas kerja tak?', 'kertas-kerja', []],
+        ['senaraikan slaid kursus kewangan tahun 2025', 'slide-kursus', ['kewangan'], '2025'],
+        ['tlg carik bahan kursus pengurusan aset dlm portal i4uManage', 'slide-kursus', ['pengurusan','aset']],
+        ['nak tengok kertas kerja bengkel Excel', 'kertas-kerja', ['bengkel','excel']],
+        ['Can you show me course slides on finance in i4uManage?', 'slide-kursus', ['kewangan']],
+        ['Do you have any working papers on procurement?', 'kertas-kerja', ['perolehan']],
+        ['slide kursus Excel', 'slide-kursus', ['excel']]
+    ]) {
+        assert.equal(core.isIntent(q), true, q);
+        const parsed = core.parse({q});
+        assert.equal(parsed.type, type, q);
+        assert.equal(parsed.year, year, q);
+        assert.deepEqual(parsed.terms, terms, q);
+    }
+    for (const q of ['boleh buatkan saya contoh kertas kerja?', 'saya nak jana kertas kerja kursus',
+        'tolong semak kertas kerja ini', 'senaraikan isi penting dalam slaid kursus',
+        'apa itu kertas kerja?', 'slaid kursus tu apa?', 'jangan cari slide kursus', 'ringkaskan slaid kursus kewangan',
+        'can you write a sample working paper?', 'cari tarikh dalam kertas kerja ini']) {
+        assert.equal(core.isIntent(q), false, q);
+    }
+});
+
+test('mixed requests exclude AKD and portals, retain year and topic, and respect an explicit type', async () => {
+    const search = createUniversalSearch({
+        catalog: catalog([doc('s', 'Kewangan'), doc('k', 'Kewangan', 'kertas-kerja'), doc('a', 'Kewangan', 'akd'),
+            doc('p', 'Kewangan', 'punca-kuasa'), doc('e', 'Excel'), doc('y', 'Kewangan', 'slide-kursus', {year:'2024'})]),
+        retrieve: async () => ({status:'ready', passages:[doc('z', 'Kewangan', 'akd')]})
+    });
+    const q = 'carikan slide kursus atau kertas kerja dalam i4uManage';
+    assert.equal((await search({q})).total, 4);
+    const both = await search({q:q+' berkaitan kewangan 2025'});
+    assert.deepEqual(both.results.map(d=>d.id).sort(), ['k','s']);
+    assert.deepEqual((await search({q, type:'kertas-kerja'})).results.map(d=>d.id), ['k']);
+    const finance = doc('f', 'Excel', 'slide-kursus', {category:'kewangan'});
+    assert.equal(core.rank([finance],core.parse({q:'cari slide kursus latihan'})).results.length,0);
+});
+
+test('a scoped Drive search loads only requested folders and caches results independently of keywords', async () => {
+    const calls = [];
+    const loader = createCatalogLoader({env, fetcher:async (_,options) => {
+        const job = JSON.parse(options.body);
+        calls.push([job.type,job.category]);
+        const id = job.type+'-'+job.category;
+        return json({success:true,documents:[{id,name:'Bengkel Excel 2025',url:'https://drive.google.com/open?id='+id}]});
+    }});
+    const search = createUniversalSearch({catalog:loader,retrieve:emptyRag});
+    const paper = await search({q:'ada kertas kerja kategori perolehan dan aset 2025 tak?'});
+    assert.deepEqual(calls,[['kertas-kerja','perolehan-aset']]);
+    assert.equal(paper.results[0].category,'perolehan-aset');
+    const slides = await search({q:'tunjuk slide kursus Excel'});
+    assert.equal(slides.total,8);
+    assert.ok(calls.slice(1).every(([type])=>type==='slide-kursus'));
+    await search({q:'nak slide kursus bengkel'});
+    assert.equal(calls.length,9);
+    assert.equal((await search({q:'ada kertas kerja tak?'})).total,8);
+    assert.equal(calls.length,16);
+});
+
+test('simultaneous searches share folders and keep at most four Drive calls in flight', async () => {
+    let calls=0, active=0, max=0;
+    const loader = createCatalogLoader({env,fetcher:async () => {
+        calls++;active++;max=Math.max(max,active);
+        await new Promise(resolve=>setTimeout(resolve,2));
+        active--;
+        return json({success:true,documents:[]});
+    }});
+    await Promise.all(['cari slide kursus','cari kertas kerja','cari slaid dan kertas kerja','cari dokumen excel']
+        .map(q=>loader(core.parse({q}))));
+    assert.equal(calls,17);
+    assert.equal(max,4);
+});
+
+test('chat uses search results and real links, preserving generation and file analysis', async () => {
+    const vm = await import('node:vm');
+    const source = readFileSync(new URL('../js/scripts.js',import.meta.url),'utf8');
+    const frontend = readFileSync(new URL('../js/universal-search.js',import.meta.url),'utf8');
+    const section = (start, end) => source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    const node = tag => ({tag, children:[], style:{}, classList:{remove(){}}, addEventListener(){},
+        appendChild(child){this.children.push(child);}, append(...items){this.children.push(...items);}, replaceChildren(){this.children=[];}});
+    const links = n => !n?.children ? [] : [...(n.tag==='a'?[n.href]:[]), ...n.children.flatMap(links)];
+    const search = createUniversalSearch({catalog:catalog([doc('s','Excel'),doc('k','Excel','kertas-kerja')]),retrieve:emptyRag});
+    for (const [message,attachment,outcome] of [
+        ['nak tengok slide kursus Excel',false,doc('s').url],
+        ['ada tak contoh kertas kerja Excel?',false,doc('k').url],
+        ['cari kertas kerja astronomi',false,'kerja.html'],
+        ['cari slide kursus',false,'slaid.html'],
+        ['saya nak buat kertas kerja Excel',false,'chat'],
+        ['cari slide kursus Excel',true,'chat']
+    ]) {
+        const answer=node('div');
+        const ctx=vm.createContext({
+            URL, AbortController, clearTimeout(){},
+            SarahUniversalCore:core, userData:{file:{data:attachment?'file':null}}, chatHistory:[],
+            messageInput:node('input'), sendMessageButton:node('button'), fileUploadWrapper:node('div'), initialInputHeight:30,
+            document:{createElement:node,querySelector:()=>null}, chatBody:{appendChild(){},scrollTo(){}},
+            createMessageElement:()=>({...node('div'),querySelector:()=>answer}), getSarahThinkingState:()=>({}),
+            trackSarahReading:()=>({showStart(){},dispose(){}}), revealSarahAnswer(){}, addSarahCopyButton(){},
+            generateBotResponse(){answer.chat=true;}, console:{error(){}},
+            fetch:async (path,options)=>{
+                assert.equal(path,'/api/universal-search');
+                if(outcome==='slaid.html') throw new Error('offline');
+                return json(await search(JSON.parse(options.body)));
+            }
+        });
+        // Run chat timers immediately but keep the network deadline separate.
+        ctx.setTimeout=(fn,ms)=>{if(ms===600)fn();};
+        vm.runInContext(frontend+'\n'+section('async function searchDocumentsForSarah(', '// Create message element')+
+            section('const sendUserMessage =', '// Handle outgoing user')+'\nsendUserMessage('+JSON.stringify(message)+');', ctx);
+        await new Promise(resolve=>setImmediate(resolve));
+        if (outcome==='chat') assert.equal(answer.chat,true,message);
+        else assert.deepEqual(links(answer),[outcome],message);
+    }
+});
