@@ -1,3 +1,49 @@
+// Keep visits independent from the unique-browser and document counters.
+let visitRead;
+async function handleVisits(req, res, endpoint, token) {
+    res.setHeader('Cache-Control', 'no-store');
+    const writing = req.method === 'POST';
+    if (!writing && req.method !== 'GET') {
+        res.setHeader('Allow', 'GET, POST');
+        return res.status(405).json({success:false});
+    }
+    const visitId = req.body?.visitId;
+    if (writing && (req.body?.event !== 'visit' || typeof visitId !== 'string' ||
+        !/^[A-Za-z0-9_-]{16,48}$/.test(visitId))) {
+        return res.status(400).json({success:false});
+    }
+    async function callCounter() {
+        const response = await fetch(endpoint, {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            signal:AbortSignal.timeout(12000),
+            body:JSON.stringify({token, source:'visits', event:writing ? 'visit' : 'read', visitId:writing ? visitId : undefined})
+        });
+        if (!response.ok) throw new Error('Counter unavailable');
+        const data = await response.json();
+        if (!data.success || !Number.isSafeInteger(data.totalVisits) || data.totalVisits < 0) {
+            throw new Error('Invalid visit counter');
+        }
+        return data.totalVisits;
+    }
+    try {
+        // Coalesce read bursts on the same instance. The durable count lives in Apps Script.
+        let totalVisits;
+        if (writing) {
+            totalVisits = await callCounter();
+            visitRead = null;
+        } else {
+            if (!visitRead || visitRead.endpoint !== endpoint || visitRead.token !== token || visitRead.expiry <= Date.now()) {
+                visitRead = {endpoint, token, expiry:Date.now()+10000, result:callCounter()};
+            }
+            totalVisits = await visitRead.result;
+        }
+        return res.status(200).json({success:true, totalVisits});
+    } catch {
+        if (!writing) visitRead = null;
+        return res.status(503).json({success:false,error:'Visit counter unavailable.'});
+    }
+}
+
 export default async function handler(
     req,
     res
@@ -38,6 +84,10 @@ export default async function handler(
 
     }
 
+
+    if (req.query?.scope === "visits") {
+        return handleVisits(req, res, GAS_URL, API_SECRET);
+    }
 
     try {
 

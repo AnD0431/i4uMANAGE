@@ -101,6 +101,11 @@ const translations = {
 
         metric_bahagian: "BAHAGIAN",
         metric_pengguna: "PENGGUNA",
+        home_visits: "Jumlah lawatan",
+        visitors_loading: "Memuatkan",
+        visitors_live: "Langsung",
+        visitors_stale: "Data terakhir",
+        visitors_offline: "Tiada data",
 
         // Shared category names (used in kerja.html AND slaid.html)
         doc1_title: "PEMBANGUNAN",
@@ -295,6 +300,11 @@ const translations = {
 
         metric_bahagian: "DIVISIONS",
         metric_pengguna: "USERS",
+        home_visits: "Total visits",
+        visitors_loading: "Loading",
+        visitors_live: "Live",
+        visitors_stale: "Last known",
+        visitors_offline: "Unavailable",
 
         // Shared category names
         doc1_title: "DEVELOPMENT",
