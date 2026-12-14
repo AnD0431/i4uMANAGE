@@ -1068,13 +1068,21 @@ async function searchDocumentsForSarah(
     const reading = trackSarahReading();
     let filters;
     try {
-        filters = globalThis.SarahUniversalCore.parse({q: userMessage});
-        const data = await globalThis.SarahUniversalSearch.search({q: userMessage});
+        let query = userMessage;
+        filters = globalThis.SarahUniversalCore.parse({q: query});
+        // A bare "bagi link" may refer to one agency already named by the user.
+        // Only send a catalogue name, never the earlier chat text.
+        if (filters.portalTopic === "") {
+            const previous = chatHistory.findLast(entry => entry.role === "user")?.parts?.[0]?.text;
+            const agencies = previous && globalThis.SarahGovernmentSources?.findSources(previous);
+            if (agencies?.length === 1) query = "Portal rasmi " + agencies[0].name;
+        }
+        const data = await globalThis.SarahUniversalSearch.search({q: query});
         globalThis.SarahUniversalSearch.renderInto(messageElement, data);
         const refine = document.createElement("button");
         refine.type = "button";
         refine.textContent = "Tapis / lihat semua hasil";
-        refine.addEventListener("click", () => globalThis.SarahUniversalSearch.open(userMessage));
+        refine.addEventListener("click", () => globalThis.SarahUniversalSearch.open(query));
         messageElement.appendChild(refine);
 
         await revealSarahAnswer(messageElement, incomingMessageDiv, reading);
@@ -1102,8 +1110,11 @@ async function searchDocumentsForSarah(
         });
 
 
-        const historySummary =
-            results.length > 0
+        const historySummary = data.filters.type === "portal"
+            ? (data.note || (results.length
+                ? `Pautan rasmi dipaparkan untuk "${data.query}": ${results.map(item => item.title).join(", ")}.`
+                : "Tiada pautan rasmi yang dapat disahkan."))
+            : results.length > 0
                 ?
                 `Carian dokumen "${data.query}" menemui ${data.total} hasil. Paparan semasa merangkumi ${results
                     .map(item => item.title)
@@ -1132,7 +1143,9 @@ async function searchDocumentsForSarah(
         messageElement.textContent =
             error.message || "Carian belum dapat diselesaikan. Sila cuba semula.";
 
-        if (filters?.libraryOnly) {
+        if (filters?.type === "portal") {
+            messageElement.textContent = "Carian portal kerajaan belum dapat dicapai. Cuba semula sebentar lagi.";
+        } else if (filters?.libraryOnly) {
             messageElement.textContent = "Sarah belum dapat menghubungi carian dokumen. Cuba semula atau buka koleksi di bawah.";
             globalThis.SarahUniversalSearch.collectionLinks(messageElement, filters);
         }
@@ -3320,7 +3333,9 @@ if (
 
         return {
             icon: "search",
-            text: "Sarah sedang mencari dokumen..."
+            text: globalThis.SarahUniversalCore?.isPortalRequest(message)
+                ? "Sarah sedang mencari pautan rasmi kerajaan..."
+                : "Sarah sedang mencari dokumen..."
         };
 
     }

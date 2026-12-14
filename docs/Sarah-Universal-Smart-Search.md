@@ -7,14 +7,16 @@ Open Sarah and select **Universal Smart Search**, or type an explicit search suc
 - AKD metadata: existing Apps Script `source: akd`.
 - Slides and working papers: existing Apps Script catalogue across eight categories each.
 - Punca kuasa: the four links already on puncakuasa.html, plus any public punca-kuasa documents in RAG.
-- Government portals: the existing Sarah government directory. This is a directory search, **not live web crawling or live policy verification**.
+- For portal requests such as `bg link KKM`, Sarah looks up the agency or service in the Malaysian government directory. For an unmatched request or an explicit Google search, the server uses Gemini with Google Search and restricts the query to the Malaysian government domain. Document searches still use the catalogue and RAG.
 - Document body excerpts: the existing validated public RAG snapshot. Expired/invalid snapshots are unavailable; archived/replaced RAG entries are excluded. Results link to the actual source and show page/slide/section where available.
 
 Results distinguish catalogue title/metadata matches from actual RAG excerpts and portal links. An excerpt is a search preview, not an AI summary or proof that a document remains in force. Category filters use catalogue categories; the current RAG format has no category metadata. Year filtering uses declared document year or a year in the title, not the last-updated date. Images/scans are searchable only if the RAG ingestion already extracted readable text.
 
 ## Configuration and deployment
 
-Uses existing server-only environment variables; no new secret or paid search service:
+The application uses existing server environment variables.
+
+- The portal lookup uses `GEMINI_API_KEY` and optionally `GEMINI_MODEL`. Google Search requests can consume the project's quota and incur charges. Directory matches remain available when the model is unavailable.
 
 - `I4UMANAGE_GAS_URL` / `I4UMANAGE_DOC_SECRET`: AKD, slides and working-paper metadata.
 - `SARAH_RAG_INDEX_URL` / `SARAH_RAG_TOKEN`: public document contents.
@@ -22,6 +24,12 @@ Uses existing server-only environment variables; no new secret or paid search se
 Deploy the new `api/universal-search.js` function and all changed assets/pages together. `vercel.json` allows this endpoint 30 seconds. Request body: POST JSON `{q, type, category, year, page}`. Page is zero-based; 12 results per page. Blank query is allowed with a type/year/category filter. Source states report ready, partial, unavailable or disabled independently; missing sources never masquerade as a complete search with no matches.
 
 The server bounds queries (300 characters / 12 distinct terms), results, response bodies, source concurrency (four requests), per-source timeout and catalogue deadline. Same-instance concurrent requests share catalogue loading; successful catalogues cache for five minutes and failed/partial loads retry after 15 seconds. RAG caching/validation remains in sarah-rag.js. These caches are per server instance, not a distributed rate limiter. Production capacity still depends on Apps Script quotas and hosting capacity.
+
+## Official website links
+
+The server takes links from directory entries and [Google Search grounding metadata](https://ai.google.dev/api/generate-content#GroundingMetadata). It ignores URLs in generated prose. For a Google grounding redirect it checks one Location header without following the destination. Both the server and browser require HTTPS on a subdomain of `gov.my`. This excludes institutions hosted on other domains. A domain match does not guarantee availability or validate a policy.
+
+Try `link JPN` for clarification, `website JPN Terengganu` for a state department, and `cari di Google link portal aduan KKM` for a live lookup. The chat and search dialog show the origin of each link. The automated tests simulate Google responses.
 
 ## Matching and interface
 

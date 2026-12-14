@@ -17,12 +17,19 @@
         finally {clearTimeout(timer);signal?.removeEventListener('abort', abort);}
     }
     function coverage(data) {
+        if (data.filters.type === 'portal') {
+            if (data.note) return data.note;
+            if (['disabled', 'unavailable'].includes(data.sources.portals))
+                return 'Carian Google tidak dapat digunakan sekarang. Hanya padanan direktori Sarah boleh dipaparkan.';
+            return data.sources.portals === 'google' ? 'Carian Google terhad kepada laman kerajaan Malaysia (.gov.my).' :
+                'Pautan daripada direktori kerajaan Malaysia dalam Sarah.';
+        }
         const notes = [];
         if (data.sources.catalog !== 'ready') notes.push(data.sources.catalog === 'disabled' ? 'Katalog dokumen belum dikonfigurasi.' :
             data.sources.catalog === 'partial' ? 'Sebahagian katalog dokumen tidak dapat dicapai.' : 'Katalog dokumen tidak dapat dicapai.');
         if (!['ready', 'not-needed'].includes(data.sources.rag)) notes.push(data.sources.rag === 'disabled' ? 'Carian isi dokumen RAG belum dikonfigurasi.' : 'Indeks kandungan RAG tidak dapat dicapai.');
         if (data.filters.type === 'akd' && data.sources.rag === 'not-needed') notes.push('Senarai tajuk dan metadata daripada katalog Drive AKD; kandungan fail belum dibaca.');
-        else if (!data.filters.libraryOnly) notes.push('Portal rasmi ialah pautan dalam direktori, bukan carian web langsung.');
+        else if (!data.filters.libraryOnly) notes.push('Pautan portal dalam hasil ini diambil daripada direktori Sarah.');
         return notes.join(' ');
     }
     function collectionLinks(target, filters) {
@@ -42,6 +49,11 @@
     }
     function renderInto(target, data) {
         target.replaceChildren();
+        if (data.filters.type === 'portal' && !data.results.length) {
+            const note = data.sources.portals === 'google' ? 'Tiada pautan rasmi .gov.my yang sepadan. Cuba nama penuh agensi atau perkhidmatan.' : coverage(data);
+            target.appendChild(el('p', note, 'universal-empty'));
+            return;
+        }
         if (libraryUnavailable(data)) {
             target.appendChild(el('p', 'Carian belum dapat diselesaikan. Cuba semula sebentar lagi.', 'universal-empty'));
             collectionLinks(target, data.filters);
@@ -57,7 +69,8 @@
         }
         const grid = el('div', undefined, 'universal-results-grid');
         for (const item of data.results) {
-            const url = core.safeUrl(item.url);if (!url) continue;
+            const url = data.filters.type === 'portal' || item.type === 'portal' ? core.governmentUrl(item.url) : core.safeUrl(item.url);
+            if (!url) continue;
             const card = el('article', undefined, 'universal-result');
             card.appendChild(el('p', [core.types[item.type], item.year, item.approximate ? 'Padanan hampir' : ''].filter(Boolean).join(' · '), 'universal-result-meta'));
             const heading = el('h3'), link = el('a', item.title);link.href = url;link.target = '_blank';link.rel = 'noopener noreferrer';heading.appendChild(link);card.appendChild(heading);
@@ -79,7 +92,7 @@
         dialog = el('dialog', undefined, 'universal-dialog');dialog.setAttribute('aria-labelledby', 'universal-title');
         const header = el('header', undefined, 'universal-header'), title = el('div');
         title.appendChild(el('p', 'SARAH · i4uManage', 'universal-eyebrow'));const h = el('h2', 'Universal Smart Search');h.id = 'universal-title';
-        title.append(h, el('p', 'Cari dokumen, petikan kandungan dan portal rasmi dalam satu tempat.'));
+        title.append(h, el('p', 'Cari dokumen, petikan kandungan dan laman rasmi kerajaan Malaysia.'));
         const dismiss = el('button', 'Tutup');dismiss.type = 'button';dismiss.addEventListener('click', close);header.append(title, dismiss);
         form = el('form', undefined, 'universal-form');
         const queryLabel = el('label', 'Kata kunci atau ayat carian');queryInput = el('input');queryInput.type = 'search';queryInput.maxLength = 300;queryInput.placeholder = 'Contoh: cari slaid latihan 2025';queryLabel.appendChild(queryInput);
@@ -130,6 +143,7 @@
             const data = await search(input, controller.signal);if (active !== controller || !dialog.open) return;
             page = targetPage;lastInput = input;typeInput.value = data.filters.type;yearInput.value = data.filters.year;categoryInput.value = data.filters.category;
             renderInto(results, data);results.scrollTop = 0;
+            if (data.filters.type === 'portal' && !data.total) {status.textContent = 'Carian portal rasmi';return;}
             if (libraryUnavailable(data)) {status.textContent = coverage(data);return;}
             status.textContent = `${data.total} hasil · Halaman ${page + 1}${data.results.some(r => r.approximate) ? ' · Termasuk padanan ejaan hampir' : ''}`;
             previous.disabled = page === 0;next.disabled = !data.hasMore;

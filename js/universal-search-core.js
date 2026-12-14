@@ -28,9 +28,31 @@
             .replace(/\bslaid (?:untuk|bagi) kursus\b/g, 'slaid kursus')
             .replace(/\bworking papers?\b/g, 'kertas kerja');
     }
+    // A request for a website has its own route. Keep local documents and
+    // questions about how a service works in their existing flows.
+    function portalTopic(text, selected = false) {
+        const link = /\b(?:links?|lnk|pautan|url|websites?|web|laman sesawang|lamanweb|portal|situs|wepsite|webside)\b/;
+        const signIn = /\b(?:nak|mahu|buka|link|untuk) (?:login|log masuk)\b/.test(text);
+        if (!selected && ((!link.test(text) && !signIn) || collectionName.test(text) ||
+            /\b(?:akd|arahan kawalan dalaman|punca kuasa|i4u ?manage|jangan|tak nak|tidak mahu|don t|do not)\b/.test(text))) return null;
+        if (!selected && /\b(?:kenapa|mengapa|bagaimana|macam mana|cara|why|how|apa itu|apa maksud|tak boleh|tidak boleh|rosak|gagal|error|terangkan|jelaskan|semak kesahihan)\b/.test(text) &&
+            !/\b(?:bagi|bg|beri|berikan|kongsi|kongsikan|share|give|send|carikan)\b/.test(text)) return null;
+        if (!selected && /\b(?:bina|buat|create|bangunkan|design|reka|ringkaskan|analisis|summarize|explain)\b/.test(text)) return null;
+        return text.replace(/\b(?:laman web|laman sesawang|web site|log masuk|sign in|on google|di google)\b/g, ' ')
+            .split(' ').filter(w => w && !link.test(w) && (w === 'dalam' || w === 'dan' || w === 'dokumen' || (!requestWords.has(w) && !stop.has(w))) &&
+                !/^(?:rasmi|official|google|login|sistem|alamat|x|pls|plz|i|what|provide|site|laman|cuba|dia|tersebut|nya)$/.test(w))
+            .join(' ').replace(/^dalam /, '');
+    }
+    function governmentUrl(value) {
+        const url = safeUrl(value);
+        if (!url) return null;
+        const u = new URL(url);
+        return !u.port && /^(?:[a-z0-9-]+\.)+gov\.my$/.test(u.hostname) ? u.href : null;
+    }
     function parse(input = {}) {
         if (typeof input.q !== 'string' || input.q.trim().length > 300) throw new Error('Gunakan carian maksimum 300 aksara.');
-        const q = input.q.trim();let text = searchText(q), inferred = '';
+        const q = input.q.trim(), normalized = searchText(q);
+        let text = normalized, inferred = '';
         if (collectionName.test(text)) {
             text = text.replace(/\b(?:(?:portal|website|laman web|sistem) )?i4u ?manage\b/g, ' ')
                 .replace(/\b(?:muat turun|di bawah|buat carian|pautan rasmi)\b/g, ' ');
@@ -39,7 +61,10 @@
         const found = [];
         for (const [type, re] of aliases) if (re.test(text)) {found.push(type);text = text.replace(re, ' ');}
         if (found.length === 1) inferred = found[0];
-        const type = input.type && input.type !== 'all' ? input.type : inferred || 'all';
+        const topic = !input.type || input.type === 'all' || input.type === 'portal'
+            ? portalTopic(normalized, input.type === 'portal') : null;
+        const type = input.type && input.type !== 'all' ? input.type : topic !== null ? 'portal' : inferred || 'all';
+        if (topic !== null) text = topic;
         const libraryOnly = collections.includes(type) || (type === 'all' && found.length === 2 && found.every(t => collections.includes(t)));
         if (typeof type !== 'string' || (type !== 'all' && !Object.hasOwn(types, type))) throw new Error('Jenis sumber tidak sah.');
         let category = input.category || '';
@@ -62,7 +87,7 @@
         if (!terms.length && type === 'all' && !libraryOnly && !category && !year) throw new Error('Masukkan kata kunci atau pilih jenis sumber.');
         const page = input.page === undefined ? 0 : Number(input.page);
         if (!Number.isInteger(page) || page < 0 || page > 500) throw new Error('Halaman tidak sah.');
-        return {q, type, category, year, terms, page, libraryOnly};
+        return {q, type, category, year, terms, page, libraryOnly, portalTopic: topic};
     }
     function safeUrl(value) {
         try {const u = new URL(value);return u.protocol === 'https:' && !u.username && !u.password ? u.href : null;} catch {return null;}
@@ -130,7 +155,7 @@
     function isIntent(value) {
         const text = searchText(value);
         const explicit = /\b(cari|carikan|carikkan|mencari|find|search|carian)\b/.test(text);
-        if (!collectionName.test(text)) return explicit || isCatalogRequest(value);
+        if (!collectionName.test(text)) return portalTopic(text) !== null || explicit || isCatalogRequest(value);
         // Creation, analysis and questions about a document's contents belong in chat.
         if (/\b(jangan|bukan|tidak mahu|tak nak|tak payah|tak perlu|tidak perlu|taknak|tak cari|do not|don t)\b/.test(text)) return false;
         if (/\b(jana|janakan|buat(?! carian)|buatkan|sediakan|hasilkan|tulis|drafkan|bina|semak|ringkaskan|rumuskan|terangkan|jelaskan|bandingkan|terjemah|create|write|generate|summari[sz]e|explain|review)\b/.test(text)) return false;
@@ -141,5 +166,6 @@
         return explicit || /^(?:sarah )?(?:slaid|kertas kerja)\b/.test(text) ||
             /\b(senarai|senaraikan|tunjuk|tunjukkan|paparkan|ada|nak|mahu|perlukan|minta|mohon|bagi|bg|beri|berikan|kongsi|kongsikan|contoh|mana|dimana|pautan|link|lihat|tengok|tgk|buka|muat turun|download|list|show|share|send|give|need|want|where|have|available|sample|examples?)\b/.test(text);
     }
-    root.SarahUniversalCore = Object.freeze({types, categories, normalize, words, parse, safeUrl, identity, near, prepared, score, rank, isIntent, isCatalogRequest});
+    root.SarahUniversalCore = Object.freeze({types, categories, normalize, words, parse, safeUrl, governmentUrl, identity, near, prepared, score, rank, isIntent, isCatalogRequest,
+        isPortalRequest: value => portalTopic(searchText(value)) !== null});
 })(globalThis);

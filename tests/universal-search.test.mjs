@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import '../js/government-sources.js';
 import '../js/universal-search-core.js';
 import {createCatalogLoader, createUniversalSearch} from '../lib/sarah-universal-search.js';
+import {createGovernmentLookup} from '../lib/sarah-government-links.js';
 import {createRagRetriever} from '../lib/sarah-rag.js';
 import handler from '../api/universal-search.js';
 const core = globalThis.SarahUniversalCore;
@@ -67,7 +68,7 @@ test('disabled and completely failed catalogues are distinct from successful emp
 });
 test('federation retains portal results and reports unavailable document sources', async () => {
     const search=createUniversalSearch({catalog:async()=>{throw new Error('secret');},retrieve:emptyRag});
-    const result=await search({q:'portal JDN'});assert.ok(result.results.some(r=>/digital negara/i.test(r.title)));
+    const result=await search({q:'JDN'});assert.ok(result.results.some(r=>/digital negara/i.test(r.title)));
     assert.equal(result.sources.catalog,'unavailable');assert.equal(result.sources.rag,'disabled');assert.ok(!JSON.stringify(result).includes('secret'));
 });
 test('body matches contain real excerpts and page locations; content beats duplicate metadata', async () => {
@@ -201,6 +202,9 @@ test('chat uses search results and real links, preserving generation and file an
     const search = createUniversalSearch({catalog:catalog([doc('s','Excel'),doc('k','Excel','kertas-kerja')]),retrieve:emptyRag});
     for (const [message,attachment,outcome] of [
         ['nak tengok slide kursus Excel',false,doc('s').url],
+        ['blh bg link web KKM tak?',false,'https://www.moh.gov.my/'],
+        ['sy nk link website HRMIS',false,'https://hrmis2.eghrmis.gov.my/HRMISNET/Common/Main/Login.aspx'],
+        ['kenapa portal HRMIS tak boleh login?',false,'chat'],
         ['ada tak contoh kertas kerja Excel?',false,doc('k').url],
         ['cari kertas kerja astronomi',false,'kerja.html'],
         ['cari slide kursus',false,'slaid.html'],
@@ -230,4 +234,81 @@ test('chat uses search results and real links, preserving generation and file an
         if (outcome==='chat') assert.equal(answer.chat,true,message);
         else assert.deepEqual(links(answer),[outcome],message);
     }
+});
+
+test('official portal requests route independently of documents, analysis and general guidance', async () => {
+    let otherCalls = 0;
+    const unexpected = async () => { otherCalls++;throw new Error('unexpected'); };
+    const search = createUniversalSearch({catalog:unexpected,retrieve:unexpected,lookup:createGovernmentLookup({env:{},fetcher:unexpected})});
+    for (const [q,host] of [
+        ['bg link website KKM', 'www.moh.gov.my'],
+        ['nak pautan JKNT', 'jknterengganu.moh.gov.my'],
+        ['boleh bagi link laman web rasmi JDN tak?', 'www.jdn.gov.my'],
+        ['sy nk login HRMIS', 'hrmis2.eghrmis.gov.my'],
+        ['can you send me the official website of JPJ?', 'www.jpj.gov.my'],
+        ['bagi pautan SPA9', 'spa9.spa.gov.my'],
+        ['nak link MyTax LHDN', 'mytax.hasil.gov.my'],
+        ['website JPN Terengganu', 'jpnterengganu.moe.gov.my'],
+        ['JPN MyKad link dia apa?', 'www.jpn.gov.my']
+    ]) {
+        assert.equal(core.isIntent(q),true,q);
+        const data=await search({q});
+        assert.equal(data.sources.portals,'directory',q);
+        assert.equal(new URL(data.results[0].url).hostname,host,q);
+    }
+    for (const source of globalThis.SarahGovernmentSources.sources) {
+        const data = await search({q:'bagi link '+source.name});
+        assert.ok(data.results.some(r=>r.url===(core.governmentUrl(source.url)||core.governmentUrl(source.reference))),source.name);
+    }
+    assert.equal((await search({q:'senaraikan semua website kementerian'})).total,28);
+    assert.equal((await search({q:'link JPN'})).sources.portals,'clarify');
+    assert.equal((await search({q:'bagi link'})).total,0);
+    assert.equal((await search({q:'link JPA dan KKM'})).total,2);
+    assert.equal(otherCalls,0);
+    for (const q of ['kenapa website JPJ tak boleh buka?', 'cara login portal SPA9', 'jangan bagi link JPA', 'buat website kerajaan']) {
+        assert.equal(core.isIntent(q),false,q);
+    }
+    for (const q of ['bg link slaid kursus Excel','link kertas kerja latihan','cari link AKD 2026'])
+        assert.equal(core.parse({q}).portalTopic,null,q);
+});
+
+test('Google lookup uses grounded official HTTPS links only and never follows arbitrary redirects', async () => {
+    const calls=[];
+    const redirect='https://vertexaisearch.cloud.google.com/grounding-api-redirect/';
+    const lookup=createGovernmentLookup({env:{GEMINI_API_KEY:'test-key'},fetcher:async(url,options)=>{
+        calls.push(url);
+        if (url.startsWith(redirect)) {
+            assert.equal(options.redirect,'manual');
+            return new Response(null,{status:302,headers:{location:url.endsWith('ok')?'https://aduan.moh.gov.my/':'https://fake.gov.my.example.org/'}});
+        }
+        assert.equal(new URL(url).hostname,'generativelanguage.googleapis.com');
+        const body=JSON.parse(options.body);
+        assert.ok(body.tools[0].google_search);
+        assert.equal(body.contents[0].parts[0].text,'site:gov.my aduan kkm');
+        const urls=['https://aduan.moh.gov.my/','https://moh.gov.my.example.org/',redirect+'ok',redirect+'bad',
+            'https://notgov.my/','http://www.moh.gov.my/','https://secret@www.moh.gov.my/','https://www.jpj.gov.my/'];
+        return json({candidates:[{content:{parts:[{text:'https://invented.gov.my/'}]},groundingMetadata:{
+            groundingChunks:urls.map(uri=>({web:{uri}})),groundingSupports:[{groundingChunkIndices:[0,1,2,3,4,5,6]}]
+        }}]});
+    }});
+    const search=createUniversalSearch({lookup});
+    const [a,b]=await Promise.all([search({q:'link portal aduan KKM'}),search({q:'nak website aduan KKM'})]);
+    assert.equal(calls.length,3);
+    assert.equal(a.sources.portals,'google');
+    assert.deepEqual(a.results.map(d=>d.url),['https://aduan.moh.gov.my/']);
+    assert.deepEqual(a.results,b.results);
+    assert.ok(!JSON.stringify(a).includes('test-key'));
+});
+
+test('Google failure keeps direct directory matches and never invents a missing link', async () => {
+    const lookup=createGovernmentLookup({env:{GEMINI_API_KEY:'fixture'},fetcher:async()=>{throw new Error('offline');}});
+    const search=createUniversalSearch({lookup});
+    const direct = await search({q:'Google link JDN'});
+    assert.equal(direct.sources.portals,'unavailable');
+    assert.equal(direct.results[0].url,'https://www.jdn.gov.my/');
+    const unknown=await search({q:'website perkhidmatan contoh xyz'});
+    assert.equal(unknown.total,0);
+    assert.equal(unknown.sources.portals,'unavailable');
+    const privateQuery = await search({q:'link perkhidmatan 0123456789'});
+    assert.equal(privateQuery.sources.portals,'clarify');
 });
