@@ -10,8 +10,8 @@ const client = file('js/metrics.js');
 const gas = file('scripts/i4umanage-visits.gs');
 const settle = () => new Promise(resolve=>setImmediate(resolve));
 
-function appsScript() {
-    let saved = null, held = false;
+function appsScript(initialState=null) {
+    let saved = initialState === null ? null : JSON.stringify(initialState), held = false;
     const lock = {tryLock(){assert.equal(held,false);return held=true;},hasLock:()=>held,releaseLock(){held=false;}};
     const props = {getProperty:()=>saved,setProperty(k,v){assert.ok(held);assert.ok(v.length<9000);saved=v;}};
     const ctx = vm.createContext({
@@ -25,14 +25,32 @@ function appsScript() {
 test('a second visit counts again, repeated writes and live reads do not',()=>{
     const call=appsScript(), read={source:'visits',event:'read'};
     const post={source:'visits',event:'visit',visitId:randomUUID()};
-    assert.equal(call(read).totalVisits,0);
-    assert.equal(call(post).totalVisits,1);
-    assert.equal(call(post).totalVisits,1);
-    assert.equal(call({...post,visitId:randomUUID()}).totalVisits,2);
+    assert.equal(call(read).totalVisits,1589);
+    assert.equal(call(post).totalVisits,1590);
+    assert.equal(call(post).totalVisits,1590);
+    assert.equal(call({...post,visitId:randomUUID()}).totalVisits,1591);
     assert.equal(call({...post,visitId:'x'}).success,false);
-    assert.equal(call(read).totalVisits,2);
+    assert.equal(call(read).totalVisits,1591);
     for(let n=0;n<200;n++) call({...post,visitId:randomUUID()});
-    assert.equal(call(read).totalVisits,202);
+    assert.equal(call(read).totalVisits,1791);
+});
+
+test('opening balance preserves existing visits and replay protection across updates',()=>{
+    const visitId = randomUUID();
+    const read = {source:'visits',event:'read'};
+    const post = {source:'visits',event:'visit',visitId};
+    for (const [state,expected] of [
+        [{total:73},1589],
+        [{total:1589},1589],
+        [{total:2010},2010],
+        [{total:80,openingAdjustment:1516},1596]
+    ]) {
+        const call=appsScript({...state,recent:[visitId]});
+        assert.equal(call(read).totalVisits,expected);
+        assert.equal(call(post).totalVisits,expected);
+        assert.equal(call({...post,visitId:randomUUID()}).totalVisits,expected+1);
+        assert.equal(call(read).totalVisits,expected+1);
+    }
 });
 
 test('visit API validates the event, shares reads, invalidates cache and keeps live totals separate',async t=>{
@@ -61,11 +79,11 @@ test('visit API validates the event, shares reads, invalidates cache and keeps l
     assert.equal((await request('DELETE')).code,405);
     assert.equal(calls,0);
     const [a,b]=await Promise.all([request('GET'),request('GET')]);
-    assert.equal(a.data.totalVisits,0);assert.equal(b.data.totalVisits,0);assert.equal(calls,1);
+    assert.equal(a.data.totalVisits,1589);assert.equal(b.data.totalVisits,1589);assert.equal(calls,1);
     const write={event:'visit',visitId:randomUUID()};
-    assert.equal((await request('POST',write)).data.totalVisits,1);
-    assert.equal((await request('GET')).data.totalVisits,1);
-    assert.equal((await request('POST',write)).data.totalVisits,1);
+    assert.equal((await request('POST',write)).data.totalVisits,1590);
+    assert.equal((await request('GET')).data.totalVisits,1590);
+    assert.equal((await request('POST',write)).data.totalVisits,1590);
     assert.equal((await request('GET',null,'')).data.totalUsers,251);
     globalThis.fetch=async()=>Response.json({success:true,totalUsers:251});
     assert.equal((await request('GET')).code,503);
@@ -76,7 +94,7 @@ function page({storage=new Map(),type='navigate',referrer='',panel=true,hidden=f
     const doc={hidden,referrer,readyState:'loading',addEventListener:(name,cb)=>events[name]=cb,
         querySelector:s=>s==='[data-live-visits]'&&panel?badge:null,
         querySelectorAll:s=>s.includes('totalVisits')?[number]:[]};
-    const state={storage,calls,events,timers,doc,badge,number,total:1345};
+    const state={storage,calls,events,timers,doc,badge,number,total:1589};
     const ctx=vm.createContext({AbortController,console,URL,crypto:{randomUUID},document:doc,
         location:{origin:'https://site.test'},window:{addEventListener:doc.addEventListener},
         sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
@@ -90,7 +108,7 @@ function page({storage=new Map(),type='navigate',referrer='',panel=true,hidden=f
 test('direct visits and repeat entrances count once, navigation and reload do not',async()=>{
     const first=page();await settle();
     assert.equal(first.calls[0].method,'POST');
-    assert.equal(first.number.textContent,'1,345');
+    assert.equal(first.number.textContent,'1,589');
     assert.equal(first.badge.dataset.state,'live');
     const storage=first.storage;
     for(const opts of [{type:'reload'},{type:'back_forward'},{referrer:'https://site.test/slaid.html'}]){

@@ -1,6 +1,12 @@
 # Mengaktifkan Jumlah lawatan i4uManage
 
-Kaunter di bawah navbar halaman utama memaparkan lawatan terkumpul dari tarikh pengaktifan. Kiraan pengguna unik dan akses dokumen yang lama kekal berasingan.
+Kaunter di bawah navbar halaman utama menggunakan baki awal **1,589**. Jika jumlah terdahulu lebih tinggi, kaunter meneruskan jumlah tersebut. Kiraan pengguna unik dan akses dokumen yang lama kekal berasingan.
+
+## Jika kaunter sudah aktif
+
+Gantikan kandungan fail `i4umanage-visits.gs` dalam projek Apps Script sedia ada dengan [versi terkini](../scripts/i4umanage-visits.gs). Simpan dan ikut langkah 5 di bawah. URL kekal sama dan perubahan baki awal ini sahaja tidak memerlukan penerbitan semula Vercel.
+
+Semak bacaan API sebelum membuka portal. Jika rekod asal di bawah 1,589, bacaan awal ialah 1,589 dan lawatan baharu seterusnya menghasilkan 1,590. Skrip menyimpan perbezaan sebagai `openingAdjustment` bersama lawatan baharu pertama. Medan `total` kekal sebagai bilangan lawatan yang direkodkan. Jangan tambah 1,589 secara manual pada Script Properties.
 
 ## Google Apps Script
 
