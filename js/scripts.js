@@ -2691,7 +2691,7 @@ const akdSelection =
                 const label = incomingMessageDiv.querySelector(".thinking-text") || messageElement;
                 label.textContent = document.documentElement?.lang === "en"
                     ? `Sarah is retrying automatically (retry ${attempt})…`
-                    : `Sarah sedang mencuba semula secara automatik (cubaan ${attempt})…`;
+                    : "Sarah sedang mencuba semula, mohon bersabar!";
             }
         );
         responseRequestId = requestId;

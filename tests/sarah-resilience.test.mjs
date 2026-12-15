@@ -189,7 +189,7 @@ async function advanceRetry(h) {
  await new Promise(resolve=>setImmediate(resolve));
  const timer=h.timers.find(t=>!t.cleared && !t.fired && t.ms<90000);
  assert.ok(timer && h.input.disabled && h.button.disabled);
- assert.match(h.text.textContent,/mencuba semula secara automatik/);
+ assert.equal(h.text.textContent,'Sarah sedang mencuba semula, mohon bersabar!');
  timer.fired=true;
  timer.fn();
  return timer.ms;
