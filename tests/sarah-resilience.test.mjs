@@ -22,6 +22,118 @@ async function mockedFetch(fn,callback) {
     try{return await callback()}finally{globalThis.fetch=original;console.error=log}
 }
 
+// Exercise the real request wrapper with a deterministic clock and jitter.
+async function backoffHarness(t) {
+    // Isolate the per-instance provider cooldown when each mock clock starts over.
+    const {withSarahRequest,callGeminiReliably}=await import('../lib/sarah-resilience.js?'+encodeURIComponent(t.name));
+    const modelHandler=async(_req,res)=>res.status(200).json((await callGeminiReliably('https://example.test/model',{})).data);
+    t.mock.timers.enable({apis:['Date','setTimeout'], now: Date.UTC(2025,0,1)});
+    t.mock.method(Math, 'random', () => 0.5);
+    const advance=async (ms=0) => {
+        t.mock.timers.tick(ms);
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    return {advance,withSarahRequest,callGeminiReliably,modelHandler};
+}
+
+test('backoff doubles across different Gemini calls in one turn and stops at two retries', async t => {
+    const {advance,withSarahRequest,callGeminiReliably}=await backoffHarness(t);
+    const calls=[];
+    await mockedFetch(async (_url,{body})=>{
+        calls.push(JSON.parse(body).step);
+        return calls.length===2 ? upstream(200,success) : upstream(500,{});
+    },async()=>{
+        const res=response();
+        const job=withSarahRequest(req(),res,async()=>{
+            for (const step of ['answer','verify']) await callGeminiReliably('https://example.test/model',{step});
+        });
+        await advance();
+        await advance(1249);
+        assert.deepEqual(calls,['answer']);
+        await advance(1);
+        assert.deepEqual(calls,['answer','answer','verify']);
+        await advance(2499);
+        assert.equal(calls.length,3);
+        await advance(1);
+        await job;
+        assert.deepEqual(calls,['answer','answer','verify','verify']);
+        assert.equal(res.code,503);
+        assert.equal(res.headers['Retry-After'],'4');
+        assert.equal(res.data.error.retryAfter,4);
+        assert.equal(res.writes,1);
+    });
+});
+
+test('jitter follows the longer of Retry-After and Gemini RetryInfo', async t => {
+    const {advance,withSarahRequest,modelHandler}=await backoffHarness(t);
+    let calls=0;
+    await mockedFetch(async()=>{
+        if (++calls===1) return upstream(429,{error:{details:[null,{retryDelay:'4.5s'}]}},
+            {'Retry-After':new Date(Date.now()+3000).toUTCString()});
+        return upstream(200,success);
+    },async()=>{
+        const res=response();
+        const job=withSarahRequest(req(),res,modelHandler);
+        await advance();
+        await advance(4749);
+        assert.equal(calls,1);
+        await advance(1);
+        await job;
+        assert.equal(calls,2);
+        assert.equal(res.code,200);
+    });
+});
+
+test('a later 429 extends the cooldown for other requests already waiting', async t => {
+    const {advance,withSarahRequest,modelHandler}=await backoffHarness(t);
+    let calls=0, release;
+    const pending=new Promise(resolve=>{release=resolve});
+    await mockedFetch(async()=>{
+        calls++;
+        if (calls===1) return pending;
+        if (calls===2) return upstream(503,{}, {'Retry-After':'2'});
+        return upstream(200,success);
+    },async()=>{
+        const a=response(), b=response(), c=response();
+        const first=withSarahRequest(req(),a,modelHandler);
+        const second=withSarahRequest(req(),b,modelHandler);
+        await advance();
+        const third=withSarahRequest(req(),c,modelHandler);
+        await advance();
+        assert.equal(calls,2);
+        await advance(1000);
+        release(upstream(429,{}, {'Retry-After':'4'}));
+        await advance();
+        await advance(1250);
+        assert.equal(calls,2);
+        await advance(2999);
+        assert.equal(calls,2);
+        await advance(1);
+        await Promise.all([first,second,third]);
+        assert.equal(calls,5);
+        assert.ok([a,b,c].every(res=>res.code===200 && res.writes===1));
+    });
+});
+
+test('backoff respects the response reserve and aborts on disconnect', async t => {
+    const {advance,withSarahRequest,modelHandler}=await backoffHarness(t);
+    let calls=0;
+    await mockedFetch(async()=>{calls++;throw new TypeError('network')},async()=>{
+        const short=response();
+        await withSarahRequest(req(),short,modelHandler,{deadlineMs:3100});
+        assert.equal(calls,1);
+        assert.equal(short.code,503);
+        const closed=response();
+        const job=withSarahRequest(req(),closed,modelHandler);
+        await advance();
+        closed.emit('close');
+        await job;
+        await advance(5000);
+        assert.equal(calls,2);
+        assert.equal(closed.writes,0);
+    });
+});
+
 test('429 honours Retry-After and recovers within one request',async()=>{
  let count=0;const start=Date.now();
  await mockedFetch(async()=>++count===1?upstream(429,{error:{message:'per-minute limit'}},{'Retry-After':'1'}):upstream(200,success),async()=>{
