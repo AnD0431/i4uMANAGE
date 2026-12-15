@@ -154,7 +154,7 @@ test('AKD sync shares concurrent work, caches success briefly, retries failed wo
 
 function browserHarness({selectorError=false,networkError=false,responseData=null,renderError=false,rawText=null}={}) {
  const source=readFileSync(new URL('../js/scripts.js',import.meta.url),'utf8');
- const start=source.indexOf('const generateBotResponse =');
+ const start=source.indexOf('function sarahRetrySeconds(');
  const end=source.indexOf('// Logik teras hantar mesej',start);
  const timers=[];let calls=0;
  function element(){return {children:[],textContent:'',style:{removeProperty(){}},appendChild(child){this.children.push(child)},addEventListener(event,fn){this[event]=fn},classList:{add(){},remove(){}}}}
@@ -173,7 +173,7 @@ function browserHarness({selectorError=false,networkError=false,responseData=nul
   markdownToChatHtml:text=>text,linkSarahAkdReferences(){if(renderError)throw new Error('render failed')},
   addSarahCopyButton(){},addDownloadButtons(){},
   isGovernmentQuery:()=>true,isAkdQuery:()=>false,API_URL:'/api/gemini',
-  setTimeout(fn,ms){timers.push({fn,ms});return timers.length},clearTimeout(){},setInterval(){return 1},clearInterval(){},
+  setTimeout(fn,ms){timers.push({fn,ms});return timers.length},clearTimeout(id){timers[id-1].cleared=true},setInterval(){return 1},clearInterval(){},
   fetch:async()=>{calls++;if(networkError)throw new TypeError('offline');if(responseData || rawText!==null)return {ok:true,status:200,headers:new Headers({'X-Request-ID':'success-ref'}),text:async()=>rawText ?? JSON.stringify(responseData)};return {ok:false,status:503,headers:new Headers(),text:async()=>JSON.stringify({error:{code:'BUSY',retryAfter:3,requestId:'test-ref'}})}}
  });
  vm.runInContext(source.slice(start,end)+'\nglobalThis.generate=generateBotResponse;',context);
@@ -184,23 +184,98 @@ test('client unlocks input on preparation failure and preserves prior history',a
  assert.equal(h.input.disabled,false);assert.equal(h.button.disabled,false);assert.equal(h.history.length,2);assert.equal(h.calls(),0);
  assert.ok(h.timers.some(t=>t.ms===90000));
 });
-test('client removes failed turn and retries same bubble without overlapping requests',async()=>{
- const h=browserHarness();await h.context.generate(h.bubble);
- assert.equal(h.history.length,2);assert.equal(h.calls(),1);
+// Advance just the automatic backoff timer. Leave the shared deadline and manual cooldown alone.
+async function advanceRetry(h) {
+ await new Promise(resolve=>setImmediate(resolve));
+ const timer=h.timers.find(t=>!t.cleared && !t.fired && t.ms<90000);
+ assert.ok(timer && h.input.disabled && h.button.disabled);
+ assert.match(h.text.textContent,/mencuba semula secara automatik/);
+ timer.fired=true;
+ timer.fn();
+ return timer.ms;
+}
+function chatResponse(status,data,headers={}) {
+ return {ok:status===200,status,headers:new Headers(headers),text:async()=>JSON.stringify(data)};
+}
+test('client exhausts bounded retries then retries manually in the same bubble without overlaps',async()=>{
+ const h=browserHarness();
+ const turn=h.context.generate(h.bubble);
+ const delay=await advanceRetry(h);
+ assert.ok(delay>=3000 && delay<3500);
+ await turn;
+ assert.equal(h.history.length,2);assert.equal(h.calls(),2);
  const retry=h.text.children.find(e=>e.className?.includes('sarah-retry'));
  assert.ok(retry);assert.equal(retry.disabled,true);
- h.timers.find(t=>t.ms===3000).fn();assert.equal(retry.disabled,false);
- h.input.disabled=true;retry.click();assert.equal(h.calls(),1);
+ const cooldown=h.timers.find(t=>t.ms===3000 && !t.fired);
+ cooldown.fired=true;cooldown.fn();assert.equal(retry.disabled,false);
+ h.input.disabled=true;retry.click();assert.equal(h.calls(),2);
  h.input.disabled=false;retry.click();retry.click();
- await new Promise(resolve=>setTimeout(resolve,0));
- assert.equal(h.calls(),2);assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
+ await advanceRetry(h);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.calls(),4);assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
 });
-test('browser transport failure restores controls and offers retry',async()=>{
- const h=browserHarness({networkError:true});await h.context.generate(h.bubble);
- assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
+test('browser transport failure backs off twice, restores controls and offers retry',async()=>{
+ const h=browserHarness({networkError:true});const turn=h.context.generate(h.bubble);
+ const first=await advanceRetry(h);const second=await advanceRetry(h);
+ await turn;
+ assert.ok(first>=1500 && first<2000 && second>=3000 && second<3500);
+ assert.equal(h.calls(),3);assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
  assert.ok(h.text.children.some(e=>e.textContent==='Cuba semula'));
 });
-
+test('automatic retry honours Retry-After, reuses the exact attachment and records one answer',async()=>{
+ const h=browserHarness();const posts=[];
+ h.context.userData.file={data:'YWJj',mime_type:'application/pdf'};
+ h.context.fetch=async(url,options)=>{
+  posts.push(options);
+  if(posts.length===1) throw new TypeError('connection lost');
+  if(posts.length===2) return chatResponse(429,{error:{code:'BUSY',retryAfter:2}},{'Retry-After':'5'});
+  return chatResponse(200,success);
+ };
+ const turn=h.context.generate(h.bubble);
+ await advanceRetry(h);
+ const delay=await advanceRetry(h);
+ assert.ok(delay>=5000 && delay<5500);
+ await turn;
+ assert.equal(posts.length,3);
+ assert.ok(posts.every(p=>p.body===posts[0].body && p.signal===posts[0].signal));
+ const contents=JSON.parse(posts[0].body).contents;
+ assert.equal(contents.length,3);assert.equal(contents[2].parts[1].inline_data.data,'YWJj');
+ assert.deepEqual(h.history.map(t=>t.role),['user','model','user','model']);
+ assert.equal(h.text.innerHTML,'Jawapan');assert.equal(h.input.disabled,false);
+ assert.equal(h.text.children.length,0);
+});
+test('transient HTTP responses recover on the next request',async()=>{
+ for(const status of [408,429,500,502,503,504]) {
+  const h=browserHarness();let calls=0;
+  h.context.fetch=async()=>++calls===1?chatResponse(status,{}):chatResponse(200,success);
+  const turn=h.context.generate(h.bubble);await advanceRetry(h);await turn;
+  assert.equal(calls,2);assert.equal(h.text.innerHTML,'Jawapan');
+ }
+});
+test('do not resend permanent failures or retry before a long cooldown expires',async()=>{
+ for(const [status,code] of [[503,'CONFIGURATION'],[429,'QUOTA'],[502,'RESPONSE_BLOCKED'],[400,'INVALID_REQUEST'],[413,'PAYLOAD_TOO_LARGE'],[403,'UNAVAILABLE'],[503,'BUSY']]) {
+  const h=browserHarness();let calls=0;
+  h.context.fetch=async()=>{calls++;return chatResponse(status,{error:{code,retryAfter:code==='BUSY'?120:0}})};
+  await h.context.generate(h.bubble);
+  assert.equal(calls,1);assert.equal(h.input.disabled,false);assert.equal(h.history.length,2);
+  if(code==='BUSY') assert.ok(h.timers.some(t=>t.ms===120000));
+ }
+});
+test('the shared deadline aborts the backoff without another POST',async()=>{
+ const h=browserHarness({networkError:true});const turn=h.context.generate(h.bubble);
+ await new Promise(resolve=>setImmediate(resolve));
+ h.timers.find(t=>t.ms===90000).fn();await turn;
+ assert.equal(h.calls(),1);assert.ok(h.timers.every(t=>t.cleared));
+ assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
+ assert.match(h.text.textContent,/lebih lama/);
+});
+test('offline state during backoff stops automatic retries',async()=>{
+ const h=browserHarness({networkError:true});const turn=h.context.generate(h.bubble);
+ await new Promise(resolve=>setImmediate(resolve));h.context.navigator.onLine=false;
+ await advanceRetry(h);await turn;
+ assert.equal(h.calls(),1);assert.match(h.text.textContent,/internet/);
+ assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
+});
 
 test('browser displays successful answer and preserves conversation',async()=>{
  const h=browserHarness({responseData:success});await h.context.generate(h.bubble);
@@ -210,7 +285,8 @@ test('browser displays successful answer and preserves conversation',async()=>{
 });
 test('browser distinguishes empty response from network failure and retains request ID',async()=>{
  const h=browserHarness({responseData:{candidates:[{content:{parts:[{thought:true,text:'private'}]}}]}});
- await h.context.generate(h.bubble);
+ const turn=h.context.generate(h.bubble);await advanceRetry(h);await turn;
+ assert.equal(h.calls(),2);
  assert.ok(h.text.textContent.includes('AI tidak mengembalikan teks jawapan'));
  assert.ok(h.text.children.some(e=>e.textContent.includes('success-ref')));
  assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
@@ -218,7 +294,7 @@ test('browser distinguishes empty response from network failure and retains requ
 });
 test('blocked answer offers rephrasing, not retrying the same blocked request',async()=>{
  const h=browserHarness({responseData:{promptFeedback:{blockReason:'SAFETY'}}});await h.context.generate(h.bubble);
- assert.ok(h.text.textContent.includes('nyatakan semula'));
+ assert.equal(h.calls(),1);assert.ok(h.text.textContent.includes('nyatakan semula'));
  assert.ok(!h.text.children.some(e=>e.className?.includes('sarah-retry')));
  assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
 });
@@ -228,7 +304,9 @@ test('source rendering failure keeps readable answer and exactly one model turn'
  assert.equal(h.history[3].parts[0].text,'Jawapan');assert.equal(h.input.disabled,false);
 });
 test('non-JSON response retains server request reference',async()=>{
- const h=browserHarness({rawText:'<html>unavailable</html>'});await h.context.generate(h.bubble);
+ const h=browserHarness({rawText:'<html>unavailable</html>'});
+ const turn=h.context.generate(h.bubble);await advanceRetry(h);await turn;
+ assert.equal(h.calls(),2);
  assert.ok(h.text.children.some(e=>e.textContent.includes('success-ref')));
  assert.equal(h.history.length,2);assert.equal(h.input.disabled,false);
 });

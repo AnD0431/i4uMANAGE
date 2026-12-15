@@ -2476,6 +2476,101 @@ function isGovernmentQuery(message) {
     return globalThis.SarahGovernmentSources?.isGovernmentQuery(message) ?? false;
 }
 
+function sarahRetrySeconds(response, data) {
+    const header = response.headers.get("Retry-After");
+    const seconds = Number.isFinite(Number(header))
+        ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
+    return Math.ceil(Math.max(0, seconds || 0, Number(data?.error?.retryAfter) || 0));
+}
+
+function waitForSarahRetry(ms, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        const abort = () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+        }, ms);
+        signal.addEventListener("abort", abort, { once: true });
+    });
+}
+
+async function fetchSarahAnswer(options, signal) {
+    let response, raw;
+    try {
+        response = await fetch(API_URL, { ...options, signal });
+        raw = await response.text();
+    } catch (error) {
+        if (signal.aborted || error.name !== "TypeError") throw error;
+        throw Object.assign(new Error("Sambungan terganggu."), {
+            code: "UNAVAILABLE", status: response?.status,
+            requestId: response?.headers.get("X-Request-ID"),
+            retryAfter: response ? sarahRetrySeconds(response) : 0
+        });
+    }
+
+    let data;
+    try { data = JSON.parse(raw); } catch { data = null; }
+    const requestId = data?.error?.requestId || response.headers.get("X-Request-ID");
+    if (!response.ok || !data || data.error) {
+        const fallback = response.status === 429 ? "BUSY" : response.status === 504 ? "TIMEOUT" : "UNAVAILABLE";
+        throw Object.assign(new Error(data?.error?.message || "Sarah belum dapat dihubungi."), {
+            code: data?.error?.code || fallback, status: response.status, requestId,
+            retryAfter: sarahRetrySeconds(response, data)
+        });
+    }
+
+    const candidate = data.candidates?.[0];
+    const parts = candidate?.content?.parts;
+    const apiResponseText = (Array.isArray(parts) ? parts : [])
+        .filter(part => typeof part?.text === "string" && part.text.trim() && part.thought !== true)
+        .map(part => part.text)
+        .join("\n")
+        .replace(/\s*\[\[I4U_STATUS:(ACTIVE|AMENDED|REPLACED|CANCELLED|UNKNOWN)\]\]\s*/gi, "\n")
+        .replace(/\*\*(.*?)\*\*/g, "$1")
+        .replace(/^#{1,6}\s*/gm, "")
+        .trim();
+    if (!apiResponseText) {
+        const blocked = Boolean(data.promptFeedback?.blockReason) ||
+            ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY"]
+                .includes(candidate?.finishReason);
+        throw Object.assign(new Error("Tiada teks jawapan akhir."), {
+            code: blocked ? "RESPONSE_BLOCKED" : "EMPTY_RESPONSE",
+            requestId, finishReason: candidate?.finishReason || "MISSING",
+            retryAfter: sarahRetrySeconds(response, data)
+        });
+    }
+    return { data, apiResponseText, requestId };
+}
+
+// Replay only the frozen POST body. History, attachments and rendering belong to the outer turn.
+async function requestSarahAnswer(options, signal, deadline, onRetry) {
+    const transient = ["BUSY", "UNAVAILABLE", "TIMEOUT", "EMPTY_RESPONSE", "INVALID_RESPONSE", "AKD_CATALOG_UNAVAILABLE"];
+    for (let attempt = 0; ; attempt++) {
+        if (signal.aborted || Date.now() >= deadline) throw Object.assign(new Error("Timeout"), { code: "TIMEOUT" });
+        if (navigator.onLine === false) throw Object.assign(new Error("Offline"), { code: "OFFLINE" });
+        try {
+            return await fetchSarahAnswer(options, signal);
+        } catch (error) {
+            // A request ID means the server may already have retried Gemini.
+            const maxRetries = error.requestId ? 1 : 2;
+            if (signal.aborted || navigator.onLine === false || attempt >= maxRetries ||
+                !transient.includes(error.code) ||
+                (error.status && ![200, 408, 429, 500, 502, 503, 504].includes(error.status))) throw error;
+
+            const delay = Math.max(1500 * 2 ** attempt, (error.retryAfter || 0) * 1000)
+                + Math.floor(Math.random() * 500);
+            // Leave time for a useful response. Long cooldowns go directly to manual retry.
+            if (delay > 15000 || Date.now() + delay + 10000 >= deadline) throw error;
+            onRetry(attempt + 1);
+            await waitForSarahRetry(delay, signal);
+        }
+    }
+}
+
 // Generate bot response using the API
 const generateBotResponse = async (incomingMessageDiv) => {
     const messageElement =  incomingMessageDiv.querySelector(".message-text");
@@ -2488,8 +2583,10 @@ const generateBotResponse = async (incomingMessageDiv) => {
     let responsePhase = "prepare";
     let acceptedAnswer = null;
     const controller = new AbortController();
-    // Server has a 55s budget; leave room for transport and rendering.
-    const requestTimeout = setTimeout(() => controller.abort(), 90000);
+    // One deadline for preparation, backoff and all network attempts.
+    const budgetMs = 90000;
+    const deadline = Date.now() + budgetMs;
+    const requestTimeout = setTimeout(() => controller.abort(), budgetMs);
     const progressTimer = setInterval(() => {
         const label = incomingMessageDiv.querySelector(".thinking-text");
         if (label) label.textContent = "Sarah masih menyemak. Sila tunggu, tidak perlu hantar mesej yang sama.";
@@ -2588,112 +2685,16 @@ const akdSelection =
             throw Object.assign(new Error("Perbualan atau lampiran terlalu besar. Kurangkan saiz lampiran atau mulakan perbualan baharu."), { code: "PAYLOAD_TOO_LARGE" });
         }
         responsePhase = "request";
-        // Fetch bot response from API
-        const response =
-    await fetch(
-        API_URL,
-        {
-            ...requestOptions,
-
-            signal:
-                controller.signal
-        }
-    );
-
-
-responseRequestId = response.headers.get("X-Request-ID");
-responsePhase = "decode";
-
-const rawResponse =
-    await response.text();
-
-
-let data;
-
-
-try {
-
-    data =
-        JSON.parse(
-            rawResponse
+        const { data, apiResponseText, requestId } = await requestSarahAnswer(
+            requestOptions, controller.signal, deadline, attempt => {
+                clearInterval(progressTimer);
+                const label = incomingMessageDiv.querySelector(".thinking-text") || messageElement;
+                label.textContent = document.documentElement?.lang === "en"
+                    ? `Sarah is retrying automatically (retry ${attempt})…`
+                    : `Sarah sedang mencuba semula secara automatik (cubaan ${attempt})…`;
+            }
         );
-
-} catch {
-    throw Object.assign(new Error("Respons server tidak lengkap."), {
-        code: response.status === 504 ? "TIMEOUT" : "UNAVAILABLE",
-        status: response.status,
-        retryAfter: Number(response.headers.get("Retry-After")) || 3,
-        requestId: responseRequestId
-    });
-}
-if (!response.ok) {
-    throw Object.assign(new Error(data?.error?.message || "Sarah belum dapat dihubungi."), {
-        code: data?.error?.code || (response.status === 429 ? "BUSY" : "UNAVAILABLE"),
-        status: response.status,
-        retryAfter: Number(data?.error?.retryAfter || response.headers.get("Retry-After")) || 0,
-        requestId: data?.error?.requestId || response.headers.get("X-Request-ID")
-    });
-}
-
-// ========================================
-// EXTRACT GEMINI RESPONSE TEXT
-// Baca SEMUA text parts, bukan parts[0] sahaja
-// ========================================
-
-const responseParts =
-    data?.candidates?.[0]
-        ?.content
-        ?.parts || [];
-
-
-const apiResponseText =
-    responseParts
-        .filter(part =>
-            typeof part?.text === "string" &&
-            part.text.trim() !== "" &&
-            part.thought !== true
-        )
-        .map(part =>
-            part.text
-        )
-        .join("\n")
-
-        // remove internal government status marker
-        .replace(
-            /\s*\[\[I4U_STATUS:(ACTIVE|AMENDED|REPLACED|CANCELLED|UNKNOWN)\]\]\s*/gi,
-            "\n"
-        )
-
-        // remove bold markdown
-        .replace(
-            /\*\*(.*?)\*\*/g,
-            "$1"
-        )
-
-        // remove markdown headers
-        .replace(
-            /^#{1,6}\s*/gm,
-            ""
-        )
-
-        .trim();
-
-
-// ========================================
-// JANGAN BIARKAN BUBBLE KOSONG
-// ========================================
-
-if (!apiResponseText) {
-    const blocked = Boolean(data?.promptFeedback?.blockReason) ||
-        ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY"]
-            .includes(data?.candidates?.[0]?.finishReason);
-    throw Object.assign(new Error("Tiada teks jawapan akhir."), {
-        code: blocked ? "RESPONSE_BLOCKED" : "EMPTY_RESPONSE",
-        requestId: responseRequestId,
-        finishReason: data?.candidates?.[0]?.finishReason || "MISSING"
-    });
-}
-
+        responseRequestId = requestId;
         acceptedAnswer = apiResponseText;
         responsePhase = "render";
         clearTimeout(requestTimeout);
@@ -3241,7 +3242,7 @@ addSarahCopyButton(
             reference.textContent = ` Rujukan: ${requestId}`;
             messageElement.appendChild(reference);
         }
-        if (!["QUOTA", "CONFIGURATION", "PAYLOAD_TOO_LARGE", "RESPONSE_BLOCKED"].includes(code)) {
+        if (!["QUOTA", "CONFIGURATION", "PAYLOAD_TOO_LARGE", "RESPONSE_BLOCKED", "INVALID_REQUEST"].includes(code)) {
             const retry = document.createElement("button");
             retry.type = "button";
             retry.className = "download-btn sarah-retry";
@@ -3254,6 +3255,7 @@ addSarahCopyButton(
             }, seconds * 1000);
             retry.addEventListener("click", () => {
                 if (messageInput.disabled || navigator.onLine === false || retry.disabled) return;
+                retry.disabled = true;
                 userData.message = sentMessage;
                 userData.file = { ...sentFile };
                 messageInput.disabled = true;
