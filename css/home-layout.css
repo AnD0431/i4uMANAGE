@@ -299,12 +299,15 @@
     border-radius: 50%;
     background: #ffd485;
 }
+.home-visits[data-state="live"] .visitor-status {
+    border: 0;
+    padding-inline-start: 0;
+}
 .home-visits[data-state="live"] .visitor-status::before {
     background: #73f2b7;
     box-shadow: 0 0 0 3px rgba(115,242,183,.16);
 }
 .home-visits [data-status] { display: none; }
-.home-visits[data-state="live"] [data-status="live"],
 .home-visits[data-state="loading"] [data-status="loading"],
 .home-visits[data-state="stale"] [data-status="stale"],
 .home-visits[data-state="offline"] [data-status="offline"] { display: inline; }

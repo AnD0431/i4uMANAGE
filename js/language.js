@@ -103,7 +103,6 @@ const translations = {
         metric_pengguna: "PENGGUNA",
         home_visits: "Jumlah lawatan",
         visitors_loading: "Memuatkan",
-        visitors_live: "Langsung",
         visitors_stale: "Data terakhir",
         visitors_offline: "Tiada data",
 
@@ -302,7 +301,6 @@ const translations = {
         metric_pengguna: "USERS",
         home_visits: "Total visits",
         visitors_loading: "Loading",
-        visitors_live: "Live",
         visitors_stale: "Last known",
         visitors_offline: "Unavailable",
 
